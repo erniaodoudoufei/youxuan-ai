@@ -57,6 +57,6 @@ ChatGPT 的强度档位随模型变化，下拉框里列的是刷新时所选模
 | `content/runner.js` | 注入到 AI 网站：填问题、点发送、抓回答 |
 | `lib/sanitize.js` | 清洗回答 HTML、转 Markdown |
 | `compare.html/.js/.css` | 对比页 |
-| `background.js` | 点图标打开对比页 |
+| `background.js` | 点图标打开对比页；替后台标签页计时（避免被 Chrome 限速） |
 
 说明：这是自用、手动触发、低频的自动化；遇到人机验证需要你自己在原网页完成。

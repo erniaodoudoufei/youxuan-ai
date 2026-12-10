@@ -69,7 +69,9 @@
       const k = e.getAttribute('data-testid') || e.getAttribute('data-test-id');
       ids[k] = (ids[k] || 0) + 1;
     });
-    const buttons = [...document.querySelectorAll('button')].filter(isVisible).slice(-40).map((b) =>
+    // 侧边栏里的按钮带着历史对话标题，不收集
+    const buttons = [...document.querySelectorAll('button')]
+      .filter((b) => isVisible(b) && !b.closest('nav, aside, [role="navigation"], bard-sidenav')).slice(-40).map((b) =>
       [b.getAttribute('aria-label'), b.getAttribute('data-testid') || b.getAttribute('data-test-id'),
         (b.innerText || '').trim().slice(0, 24)].filter(Boolean).join(' | ')).filter(Boolean);
     return {
@@ -390,45 +392,50 @@
     return false;
   }
 
-  // 返回 { type, options, current }；scan=false 时只读当前值（不拖动滑块）
-  async function readEffort(scan) {
+  // submenu / section 两种形态：在已打开的菜单里列出各档位
+  async function effortItems(menu) {
+    const e = cfg.picker.effort;
+    if (e.type === 'section') return { items: menuItems(menu, e.item) };
+    const found = await openSubmenu(menu, e.match);
+    return found ? { items: menuItems(found.sub, e.item), name: found.parentLabel } : { items: [] };
+  }
+
+  // 在已打开的菜单里读强度，返回 { type, options, current }；scan=false 时只读当前值（不拖动滑块）
+  async function readEffortIn(menu, scan) {
     const e = cfg.picker.effort;
     if (!e) return { type: null, options: [], current: '' };
-    const menu = await openPicker();
-    if (!menu) return { type: e.type, options: [], current: '' };
-    let res = { type: e.type, options: [], current: '' };
-
+    const res = { type: e.type, options: [], current: '' };
     if (e.type === 'slider') {
       const handle = findVisible(e.item, () => true, menu);
       const s0 = handle && sliderState(menu);
-      if (s0) {
-        res.current = s0.label;
-        if (scan) {
-          // 拖到最左，逐档向右读出名字，再放回原位
-          await moveSlider(menu, handle, 1);
-          const labels = [];
-          for (let i = 1; i <= s0.total; i++) {
-            const s = sliderState(menu);
-            if (s) labels[s.idx - 1] = s.label;
-            if (i < s0.total) {
-              pressKey(handle, 'ArrowRight');
-              await sleep(250);
-            }
+      if (!s0) return res;
+      res.current = s0.label;
+      if (scan) {
+        // 拖到最左，逐档向右读出名字，再放回原位
+        await moveSlider(menu, handle, 1);
+        const labels = [];
+        for (let i = 1; i <= s0.total; i++) {
+          const s = sliderState(menu);
+          if (s) labels[s.idx - 1] = s.label;
+          if (i < s0.total) {
+            pressKey(handle, 'ArrowRight');
+            await sleep(250);
           }
-          await moveSlider(menu, handle, s0.idx);
-          res.options = labels.filter(Boolean);
         }
+        await moveSlider(menu, handle, s0.idx);
+        res.options = labels.filter(Boolean);
       }
-    } else if (e.type === 'submenu') {
-      const found = await openSubmenu(menu, e.match);
-      if (found) {
-        const items = menuItems(found.sub, e.item);
-        res = { type: e.type, name: found.parentLabel, options: items.map((it) => it.label), current: items.find((it) => it.checked)?.label || '' };
-      }
-    } else if (e.type === 'section') {
-      const items = menuItems(menu, e.item);
-      res = { type: e.type, options: items.map((it) => it.label), current: items.find((it) => it.checked)?.label || '' };
+      return res;
     }
+    const { items, name } = await effortItems(menu);
+    return { ...res, name, options: items.map((it) => it.label), current: items.find((it) => it.checked)?.label || '' };
+  }
+
+  async function readEffort(scan) {
+    if (!cfg.picker.effort) return { type: null, options: [], current: '' };
+    const menu = await openPicker();
+    if (!menu) return { type: cfg.picker.effort.type, options: [], current: '' };
+    const res = await readEffortIn(menu, scan);
     await closeMenus();
     return res;
   }
@@ -453,13 +460,7 @@
         if (!ok) await moveSlider(menu, handle, s0.idx); // 没找到就放回原位
       }
     } else {
-      let items = [];
-      if (e.type === 'submenu') {
-        const found = await openSubmenu(menu, e.match);
-        if (found) items = menuItems(found.sub, e.item);
-      } else {
-        items = menuItems(menu, e.item);
-      }
+      const { items } = await effortItems(menu);
       const target = items.find((it) => sameLabel(it.label, value));
       if (target) {
         if (!target.checked) realClick(target.el);
@@ -474,14 +475,16 @@
   // 读出当前状态，用于面板标题，如 “工作 · GPT-6.1 Sol · 极高”
   async function describeCurrent() {
     if (!cfg.picker) return '';
-    let menu = await openPicker();
+    const top = await openPicker();
     let model = '';
-    if (menu) {
-      menu = await revealModels(menu);
-      model = menuItems(menu, cfg.picker.models.item).find((it) => it.checked)?.label || '';
+    let effort = '';
+    if (top) {
+      // 先读模型再读强度：Claude 的强度在子菜单里，打开后就不好再读主菜单了
+      const list = await revealModels(top);
+      model = menuItems(list, cfg.picker.models.item).find((it) => it.checked)?.label || '';
+      effort = (await readEffortIn(top, false)).current;
       await closeMenus();
     }
-    const effort = (await readEffort(false)).current;
     return [cfg.modes ? currentMode() : '', model, effort].filter(Boolean).join(' · ');
   }
 
@@ -565,7 +568,7 @@
   }
 
   // ChatGPT 回答里的引用标记（私用区字符包着的 cite 等）去掉
-  const stripMarks = (s) => (s || '').replace(/[^]*/g, '').trim();
+  const stripMarks = (s) => (s || '').replace(/\uE200[^\uE201]*\uE201/g, '').trim();
 
   async function findChatGPT(title) {
     const session = await fetch('/api/auth/session').then((r) => r.json());
@@ -771,27 +774,24 @@
     try { return await fn(); } finally { busy = false; }
   };
 
+  // 需要异步回复结果的任务
+  const TASKS = {
+    'yx-find-conversation': (msg) => findConversation(msg.title),
+    'yx-list-options': () => listOptions()
+  };
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type === 'yx-ask') {
-      if (busy) return sendResponse({ ok: false, error: 'busy' });
+    const type = msg?.type;
+    if (type !== 'yx-ask' && !TASKS[type]) return;
+    if (busy) return sendResponse({ ok: false, error: 'busy' });
+    const fail = (e) => ({ ok: false, status: 'error', error: '出错：' + (e?.message || e), diag: diag('exception') });
+    if (type === 'yx-ask') {
+      // 先回复“收到”，进度和结果之后通过 yx-status 消息陆续发回
       sendResponse({ ok: true, site: siteKey });
-      exclusive(() => ask(msg)).catch((e) =>
-        report({ runId: msg.runId, slot: msg.slot, status: 'error', error: '出错：' + (e?.message || e), diag: diag('exception') }));
+      exclusive(() => ask(msg)).catch((e) => report({ runId: msg.runId, slot: msg.slot, ...fail(e) }));
       return;
     }
-    if (msg?.type === 'yx-find-conversation') {
-      if (busy) return sendResponse({ ok: false, error: 'busy' });
-      exclusive(() => findConversation(msg.title))
-        .then(sendResponse)
-        .catch((e) => sendResponse({ ok: false, error: '出错：' + (e?.message || e), diag: diag('exception') }));
-      return true; // 异步回复
-    }
-    if (msg?.type === 'yx-list-options') {
-      if (busy) return sendResponse({ ok: false, error: 'busy' });
-      exclusive(listOptions)
-        .then(sendResponse)
-        .catch((e) => sendResponse({ ok: false, error: '出错：' + (e?.message || e), diag: diag('exception') }));
-      return true; // 异步回复
-    }
+    exclusive(() => TASKS[type](msg)).then(sendResponse, (e) => sendResponse(fail(e)));
+    return true; // 异步回复
   });
 })();

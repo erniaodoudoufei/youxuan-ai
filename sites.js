@@ -44,7 +44,7 @@ const YX_SITES = {
     ],
     streaming: ['[data-is-streaming="true"]'],
     message: ['[data-testid="assistant-message"]', 'div[data-is-streaming]'],
-    content: ['[data-perf-reply-text]', '.standard-markdown', '.font-claude-response'],
+    content: ['.standard-markdown', '[data-perf-reply-text]', '.font-claude-response'],
     picker: {
       trigger: ['button[data-testid="model-selector-dropdown"]'],
       menu: YX_MENU,

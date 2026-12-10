@@ -151,9 +151,8 @@ function fillModelSelects(site) {
     eSel.hidden = true;
     return;
   }
-  const effName = '强度';
-  addOption(eSel, '', eff?.current ? `${effName}：默认（${eff.current}）` : `${effName}：默认`);
-  for (const v of eff?.options || []) addOption(eSel, v, `${effName}：${v}`);
+  addOption(eSel, '', eff?.current ? `强度：默认（${eff.current}）` : '强度：默认');
+  for (const v of eff?.options || []) addOption(eSel, v, `强度：${v}`);
   eSel.title = YX_SITES[site].picker.effort.type === 'slider'
     ? '思考强度（这里列的是读取时所选模型的档位，换模型后档位可能不同）'
     : '思考强度';
@@ -171,12 +170,12 @@ function showRefreshInfo(extra = '') {
 
 // 打开各站点新对话，读取模型菜单和思考强度选项
 async function refreshOptions() {
-  const sites = SITE_KEYS;
   $('refreshBtn').disabled = true;
   $('askBtn').disabled = true;
   showRefreshInfo('正在读取各网站的模型列表…');
   const problems = [];
-  await Promise.all(sites.map(async (site) => {
+  // 没勾选的网站也读：它可能被选作裁判
+  await Promise.all(SITE_KEYS.map(async (site) => {
     try {
       const tabId = await openFreshTab(site, YX_SITES[site].newChatUrl);
       const resp = await sendToTab(tabId, { type: 'yx-list-options' });
@@ -303,7 +302,7 @@ async function focusTab(slot) {
 
 const STATUS_TEXT = { sending: '发送中…', generating: '生成中…', done: '完成', error: '失败' };
 
-function createPanel(slot, title) {
+function createPanel(slot, title, placeholder) {
   const panel = document.createElement('div');
   panel.className = 'panel';
   panel.innerHTML = `
@@ -315,8 +314,9 @@ function createPanel(slot, title) {
       <button data-act="copy">复制</button>
       <button data-act="open">打开原网页</button>
     </div>
-    <div class="panel-body"><p class="placeholder">正在打开 ${title}…</p></div>`;
+    <div class="panel-body"><p class="placeholder"></p></div>`;
   panel.querySelector('.name').textContent = title;
+  panel.querySelector('.placeholder').textContent = placeholder || `正在打开 ${title}…`;
   panel.querySelector('[data-act="open"]').addEventListener('click', () => focusTab(slot));
   panel.querySelector('[data-act="copy"]').addEventListener('click', (e) => {
     const text = slotState(slot)?.text || '';
@@ -399,25 +399,29 @@ function diagBlock(info) {
 
 // ---------- 提问 ----------
 
+// 开始新的一轮：清空上一轮的面板和裁判结论，为每个网站建一个面板
+function startRound(prefix, sites, question, placeholder) {
+  const runId = prefix + Date.now().toString(36);
+  run = { runId, question, slots: {} };
+  judge = null;
+  $('answers').innerHTML = '';
+  $('judgeOut').innerHTML = '';
+  $('judgeBar').hidden = true;
+  for (const site of sites) {
+    const panel = createPanel(site, YX_SITES[site].name, placeholder?.(site));
+    $('answers').append(panel);
+    run.slots[site] = { site, status: 'sending', html: '', text: '', panel };
+  }
+  return runId;
+}
+
 async function ask() {
   const question = $('question').value.trim();
   const sites = selectedSites();
   if (!question) return $('question').focus();
   if (!sites.length) return alert('至少勾选一个 AI');
 
-  const runId = 'r' + Date.now().toString(36);
-  run = { runId, question, slots: {} };
-  judge = null;
-  $('answers').innerHTML = '';
-  $('judgeOut').innerHTML = '';
-  $('judgeBar').hidden = true;
-
-  for (const key of sites) {
-    const panel = createPanel(key, YX_SITES[key].name);
-    $('answers').append(panel);
-    run.slots[key] = { site: key, status: 'sending', html: '', text: '', panel };
-  }
-
+  const runId = startRound('r', sites, question);
   $('askBtn').disabled = true;
   setTimeout(() => { $('askBtn').disabled = false; }, 1500);
   await Promise.all(sites.map((key) => dispatch(key, key, question, runId)));
@@ -427,7 +431,7 @@ async function ask() {
 
 function buildJudgePrompt(question, entries) {
   // 按标题对比时，各网站里的提问可能措辞不同：相同就只写一次，不同就跟在各自回答前面
-  const norm = (s) => (s || '').replace(/\s+/g, '');
+  const norm = (s) => (s || '').replace(/\s+/g, '');  // 比较时忽略空白差异
   const qs = entries.map(([, st]) => st.question ?? question);
   const sameQuestion = qs.every((q) => norm(q) === norm(qs[0]));
   const answers = entries.map(([letter, st], i) =>
@@ -458,25 +462,9 @@ async function compareByTitle() {
   if (!title) return $('convTitle').focus();
   if (sites.length < 2) return alert('请在上面至少勾选两个网站');
 
-  const runId = 't' + Date.now().toString(36);
-  run = { runId, question: '', slots: {} };
-  judge = null;
-  $('answers').innerHTML = '';
-  $('judgeOut').innerHTML = '';
-  $('judgeBar').hidden = true;
+  const runId = startRound('t', sites, '', (site) => `正在 ${YX_SITES[site].name} 里查找「${title}」…`);
+  for (const st of Object.values(run.slots)) st.panel.querySelector('.status').textContent = '查找中…';
   $('titleBtn').disabled = true;
-
-  for (const site of sites) {
-    const panel = createPanel(site, YX_SITES[site].name);
-    panel.querySelector('.status').textContent = '查找中…';
-    panel.querySelector('.panel-body').innerHTML = '';
-    const p = document.createElement('p');
-    p.className = 'placeholder';
-    p.textContent = `正在 ${YX_SITES[site].name} 里查找「${title}」…`;
-    panel.querySelector('.panel-body').append(p);
-    $('answers').append(panel);
-    run.slots[site] = { site, status: 'sending', html: '', text: '', panel };
-  }
 
   await Promise.all(sites.map(async (site) => {
     const st = run.slots[site];
@@ -511,10 +499,7 @@ async function compareByTitle() {
   if (run.runId !== runId) return;
   refreshJudgeBar();
   const found = Object.values(run.slots).filter((s) => s.text.trim());
-  if (found.length >= 2) {
-    $('judgeSite').value = $('titleJudgeSite').value;
-    startJudge();
-  }
+  if (found.length >= 2) startJudge();
 }
 
 async function startJudge() {
